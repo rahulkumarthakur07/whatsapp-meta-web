@@ -818,9 +818,6 @@ function renderInstagram() {
   const igVerified = Boolean(ig?.webhookVerifiedAt)
   const igLoginUrl = ig?.primaryLoginUrl || ig?.unifiedLoginUrl || ig?.instagramLoginUrl || null
   const configId = ig?.configId || state.playground?.facebookLoginConfigId || ''
-  const igScopes =
-    ig?.scopes ||
-    'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish'
   const availableFields = ig?.availableWebhookFields || [
     'messages',
     'messaging_seen',
