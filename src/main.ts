@@ -62,7 +62,7 @@ const SECTION_META: Record<Section, { title: string; subtitle: string }> = {
   },
   messages: {
     title: 'Chat',
-    subtitle: 'Live conversation from real Meta sends and webhook receives.',
+    subtitle: 'WhatsApp or Instagram threads from Meta sends and webhook receives.',
   },
   events: {
     title: 'Webhook events',
@@ -81,10 +81,12 @@ const state = {
   health: null as HealthResponse | null,
   events: [] as StoredEvent[],
   conversations: [] as ConversationSummary[],
+  waConversations: [] as ConversationSummary[],
   aiActivities: [] as AiActivityEntry[],
   aiTools: [] as string[],
   selectedAiActivityId: '' as string,
   selectedChatPhone: '' as string,
+  chatChannel: 'whatsapp' as 'whatsapp' | 'instagram',
   selectedMemoryCount: 0,
   loading: false,
   showConnectForm: false,
@@ -175,26 +177,42 @@ function formatChatTime(iso: string | null | undefined) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+function eventChannel(event: StoredEvent): 'whatsapp' | 'instagram' {
+  const payload = event.payload as { channel?: string } | null
+  if (payload?.channel === 'instagram') return 'instagram'
+  return 'whatsapp'
+}
+
+function contactIdForEvent(
+  event: StoredEvent,
+  channel: 'whatsapp' | 'instagram' = state.chatChannel,
+) {
+  const raw =
+    event.type === 'incoming_message' || event.direction === 'incoming'
+      ? event.sender
+      : event.recipient
+  if (channel === 'instagram') return String(raw || '').trim()
+  return normalizePhone(raw)
+}
+
 function peerPhoneFromEvents(events: StoredEvent[]) {
   for (const event of events) {
+    if (eventChannel(event) !== 'whatsapp') continue
     if (event.type === 'incoming_message' && event.sender) return normalizePhone(event.sender)
     if (event.type === 'outgoing_message' && event.recipient) return normalizePhone(event.recipient)
   }
   return normalizePhone(state.config?.testRecipient) || null
 }
 
-function contactPhoneForEvent(event: StoredEvent) {
-  if (event.type === 'incoming_message') return normalizePhone(event.sender)
-  if (event.type === 'outgoing_message') return normalizePhone(event.recipient)
-  if (event.direction === 'incoming') return normalizePhone(event.sender)
-  return normalizePhone(event.recipient)
-}
-
-function buildConversationsFromEvents(events: StoredEvent[]): ConversationSummary[] {
+function buildConversationsFromEvents(
+  events: StoredEvent[],
+  channel: 'whatsapp' | 'instagram' = state.chatChannel,
+): ConversationSummary[] {
   const map = new Map<string, ConversationSummary>()
   for (const event of events) {
     if (event.type !== 'incoming_message' && event.type !== 'outgoing_message') continue
-    const phone = contactPhoneForEvent(event)
+    if (eventChannel(event) !== channel) continue
+    const phone = contactIdForEvent(event, channel)
     if (!phone) continue
     const current = map.get(phone) || {
       phone,
@@ -229,10 +247,16 @@ function statusBadge(ok: boolean | null, okLabel: string, badLabel: string, pend
   return `<span class="badge warn">${escapeHtml(pendingLabel)}</span>`
 }
 
-function conversationEvents(events: StoredEvent[], phone?: string) {
-  const wanted = normalizePhone(phone)
+function conversationEvents(
+  events: StoredEvent[],
+  phone?: string,
+  channel: 'whatsapp' | 'instagram' = state.chatChannel,
+) {
+  const wanted =
+    channel === 'instagram' ? String(phone || '').trim() : normalizePhone(phone)
   return events
     .filter((e) => {
+      if (eventChannel(e) !== channel) return false
       if (
         !(
           e.type === 'incoming_message' ||
@@ -243,7 +267,7 @@ function conversationEvents(events: StoredEvent[], phone?: string) {
         return false
       }
       if (!wanted) return true
-      return contactPhoneForEvent(e) === wanted
+      return contactIdForEvent(e, channel) === wanted
     })
     .slice()
     .reverse()
@@ -992,9 +1016,31 @@ function renderInstagram() {
       <section class="card meta-section" id="ig-step-configure-webhooks">
         <h2>5. Configure webhooks</h2>
         <p class="empty">
-          Meta path: <span class="mono">Instagram → API setup with Instagram login → Configure webhooks</span>.
-          Paste Callback URL + Verify token, then click Verify and save. Do not use the OAuth redirect URI here.
+          Meta path:
+          <span class="mono">${
+            loginMode === 'unified'
+              ? 'Instagram → API setup with Unified login → Configure webhooks'
+              : 'Instagram → API setup with Instagram login → Configure webhooks'
+          }</span>.
+          Paste Callback URL + Verify token, then click <strong>Verify and save</strong>.
+          Also tick field <span class="mono">messages</span> in that Meta screen.
+          Do not paste the OAuth redirect URI here.
         </p>
+        ${
+          ig?.webhookSubscribed && (ig?.webhookPostsReceived || 0) === 0
+            ? `<p class="feedback warn" style="display:block">
+                Subscribe is OK, but Meta has sent <strong>0 webhook POSTs</strong> yet.
+                Finish Verify and save in Meta, then have <em>another</em> Instagram account DM
+                <strong>@${escapeHtml(ig?.username || 'your_account')}</strong>
+                (sending outbound from your account does not create inbound webhook events).
+                ${
+                  ig?.webhookPostsRejected
+                    ? ` Signature rejects: ${ig.webhookPostsRejected} (${escapeHtml(ig.lastWebhookRejectReason || '')}). Check App Secret.`
+                    : ''
+                }
+              </p>`
+            : ''
+        }
         ${copyRow('Callback URL', igCallback, 'HTTPS public URL ending in /webhooks/instagram')}
         <div class="meta-url-row">
           <div class="meta-url-label">
@@ -1009,9 +1055,9 @@ function renderInstagram() {
         </div>
         <div class="product-stats meta-webhook-stats">
           <div><span class="stat-label">GET hub.challenge</span><div class="stat-value sm">${igVerified ? 'Passed' : 'Waiting for Meta verify'}</div></div>
+          <div><span class="stat-label">Webhook POSTs</span><div class="stat-value sm">${ig?.webhookPostsReceived ?? 0}</div></div>
+          <div><span class="stat-label">Signature rejects</span><div class="stat-value sm">${ig?.webhookPostsRejected ?? 0}</div></div>
           <div><span class="stat-label">Signature check</span><div class="stat-value sm">${ig?.signatureVerificationRequired ? 'X-Hub-Signature-256 required' : 'Set App Secret to enable'}</div></div>
-          <div><span class="stat-label">Dedupe</span><div class="stat-value sm">By message mid</div></div>
-          <div><span class="stat-label">Stored events</span><div class="stat-value sm">${(ig?.recentWebhookEvents || []).length}</div></div>
         </div>
         ${
           (ig?.recentWebhookEvents || []).length
@@ -1069,7 +1115,10 @@ function renderInstagram() {
 
       <section class="card meta-section" id="ig-step-test-messaging">
         <h2>7. Test Instagram messaging</h2>
-        <p class="empty">Send a DM to the connected professional account, or use Chat after a recipient IGSID is known.</p>
+        <p class="empty">
+          Real test: another account DMs <strong>@${escapeHtml(ig?.username || 'connected_account')}</strong>.
+          Lab test: Simulate inbound fills Chat → Instagram without Meta delivery.
+        </p>
         <div class="product-stats">
           <div><span class="stat-label">Messages received</span><div class="stat-value sm">${ig?.messagesReceived ?? 0}</div></div>
           <div><span class="stat-label">Messages sent</span><div class="stat-value sm">${ig?.messagesSent ?? 0}</div></div>
@@ -1077,7 +1126,8 @@ function renderInstagram() {
           <div><span class="stat-label">Page ID</span><div class="stat-value sm mono">${escapeHtml(ig?.pageId || '-')}</div></div>
         </div>
         <div class="row product-actions">
-          <button class="btn" type="button" id="ig-goto-chat">Open Chat</button>
+          <button class="btn primary" type="button" id="ig-simulate-inbound">Simulate inbound DM</button>
+          <button class="btn" type="button" id="ig-goto-chat">Open Instagram Chat</button>
           <button class="btn" type="button" id="ig-goto-events">Open webhook events</button>
         </div>
       </section>
@@ -1276,8 +1326,28 @@ function bindInstagram() {
   })
 
   document.getElementById('ig-goto-chat')?.addEventListener('click', () => {
+    state.chatChannel = 'instagram'
+    state.selectedChatPhone = ''
     state.section = 'messages'
     renderShell()
+  })
+  document.getElementById('ig-simulate-inbound')?.addEventListener('click', async () => {
+    try {
+      const result = await api.simulateInstagramInbound({
+        text: 'Lab test inbound DM (simulate)',
+      })
+      if (result.config && state.config) {
+        state.config = { ...state.config, instagram: result.config }
+      }
+      state.chatChannel = 'instagram'
+      if (result.senderId) state.selectedChatPhone = result.senderId
+      toast('Simulated Instagram inbound - open Chat → Instagram')
+      await refreshAll(false)
+      state.section = 'messages'
+      renderShell()
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Simulate inbound failed', 'err')
+    }
   })
   document.getElementById('ig-goto-events')?.addEventListener('click', () => {
     state.section = 'events'
@@ -2542,32 +2612,47 @@ async function sendMessage(
 }
 
 function ensureSelectedChat() {
-  const conversations =
-    state.conversations.length > 0
-      ? state.conversations
-      : buildConversationsFromEvents(state.events)
-  state.conversations = conversations
+  const channel = state.chatChannel
+  if (channel === 'instagram') {
+    state.conversations = buildConversationsFromEvents(state.events, 'instagram')
+  } else {
+    const fromEvents = buildConversationsFromEvents(state.events, 'whatsapp')
+    state.conversations =
+      state.waConversations.length > 0 ? state.waConversations : fromEvents
+  }
 
-  if (state.selectedChatPhone && conversations.some((c) => c.phone === state.selectedChatPhone)) {
+  if (state.selectedChatPhone && state.conversations.some((c) => c.phone === state.selectedChatPhone)) {
     return state.selectedChatPhone
   }
 
+  const igDefault = String(state.config?.instagram?.testRecipientIgsid || '').trim()
   const fallback =
-    conversations[0]?.phone ||
-    normalizePhone(state.config?.testRecipient) ||
-    peerPhoneFromEvents(state.events) ||
-    ''
+    state.conversations[0]?.phone ||
+    (channel === 'instagram'
+      ? igDefault
+      : normalizePhone(state.config?.testRecipient) || peerPhoneFromEvents(state.events) || '')
   state.selectedChatPhone = fallback
   return fallback
 }
 
 function renderMessages() {
   const cfg = state.config
+  const channel = state.chatChannel
+  const ig = cfg?.instagram
   const selected = ensureSelectedChat()
   const conversations = state.conversations
-  const messages = conversationEvents(state.events, selected)
-  const businessLabel = cfg?.verifiedName || cfg?.displayPhoneNumber || 'Your WhatsApp number'
+  const messages = conversationEvents(state.events, selected, channel)
+  const businessLabel =
+    channel === 'instagram'
+      ? ig?.username
+        ? `@${ig.username}`
+        : ig?.igUserId || 'Instagram'
+      : cfg?.verifiedName || cfg?.displayPhoneNumber || 'Your WhatsApp number'
   const selectedMeta = conversations.find((c) => c.phone === selected)
+  const emptyHint =
+    channel === 'instagram'
+      ? 'No Instagram contacts yet. Wait for a DM to your connected account, use Simulate inbound on Instagram setup, or start a chat with an IGSID.'
+      : 'No contacts yet. Start a chat or wait for an inbound WhatsApp message.'
 
   return `
     <div class="chat-layout">
@@ -2576,18 +2661,26 @@ function renderMessages() {
           <strong>Chats</strong>
           <button class="btn ghost" type="button" id="chat-new">New</button>
         </div>
+        <div class="chat-channel-toggle" role="tablist" aria-label="Chat channel">
+          <button class="chat-channel-btn${channel === 'whatsapp' ? ' active' : ''}" type="button" data-chat-channel="whatsapp">WhatsApp</button>
+          <button class="chat-channel-btn${channel === 'instagram' ? ' active' : ''}" type="button" data-chat-channel="instagram">Instagram</button>
+        </div>
         <div class="chat-list" id="chat-list">
           ${
             conversations.length === 0
-              ? `<p class="empty" style="padding:0.75rem">No contacts yet. Start a chat or wait for an inbound message.</p>`
+              ? `<p class="empty" style="padding:0.75rem">${escapeHtml(emptyHint)}</p>`
               : conversations
                   .map((c) => {
                     const active = c.phone === selected ? ' active' : ''
+                    const label =
+                      channel === 'instagram' && c.phone.length > 8
+                        ? `${c.phone.slice(0, 4)}…${c.phone.slice(-4)}`
+                        : c.phone
                     return `
                     <button class="chat-list-item${active}" type="button" data-chat-phone="${escapeHtml(c.phone)}">
                       <div class="chat-list-avatar">${escapeHtml(c.phone.slice(-2))}</div>
                       <div class="chat-list-body">
-                        <strong>${escapeHtml(c.phone)}</strong>
+                        <strong title="${escapeHtml(c.phone)}">${escapeHtml(label)}</strong>
                         <span>${escapeHtml(c.lastText || 'No messages')}</span>
                       </div>
                       <small>${escapeHtml(formatChatTime(c.lastAt))}</small>
@@ -2600,20 +2693,34 @@ function renderMessages() {
 
       <div class="chat-shell">
         <header class="chat-header">
-          <div class="chat-avatar" aria-hidden="true">${escapeHtml((selected || 'WA').slice(-2))}</div>
+          <div class="chat-avatar" aria-hidden="true">${escapeHtml((selected || (channel === 'instagram' ? 'IG' : 'WA')).slice(-2))}</div>
           <div class="chat-header-text">
             <strong>${escapeHtml(selected || 'Select a chat')}</strong>
             <span>${
               selected
-                ? `via ${escapeHtml(businessLabel)} · ${selectedMeta?.count || messages.length} msgs · memory ${state.selectedMemoryCount || selectedMeta?.memoryCount || 0}`
-                : 'Pick a contact on the left'
+                ? `via ${escapeHtml(businessLabel)} · ${selectedMeta?.count || messages.length} msgs${
+                    channel === 'whatsapp'
+                      ? ` · memory ${state.selectedMemoryCount || selectedMeta?.memoryCount || 0}`
+                      : ''
+                  }`
+                : channel === 'instagram'
+                  ? 'Pick an Instagram contact (IGSID) on the left'
+                  : 'Pick a contact on the left'
             }</span>
           </div>
           <div class="chat-header-meta">
-            ${statusBadge(Boolean(cfg?.connected), 'API on', 'API off')}
-            ${statusBadge(Boolean(cfg?.autoReplyReady), 'AI on', 'AI off')}
             ${
-              selected
+              channel === 'instagram'
+                ? statusBadge(Boolean(ig?.connected), 'IG on', 'IG off')
+                : statusBadge(Boolean(cfg?.connected), 'API on', 'API off')
+            }
+            ${
+              channel === 'whatsapp'
+                ? statusBadge(Boolean(cfg?.autoReplyReady), 'AI on', 'AI off')
+                : statusBadge(Boolean(ig?.webhookSubscribed), 'Subscribed', 'Not subscribed')
+            }
+            ${
+              selected && channel === 'whatsapp'
                 ? `<button class="btn" type="button" id="chat-clear-memory" title="Forget AI memory for this number">Clear memory</button>`
                 : ''
             }
@@ -2623,11 +2730,19 @@ function renderMessages() {
         <div class="chat-thread" id="chat-thread">
           ${
             !selected
-              ? `<div class="chat-empty"><p>Select a chat</p><span>Each phone number has its own thread.</span></div>`
+              ? `<div class="chat-empty"><p>Select a chat</p><span>${
+                  channel === 'instagram'
+                    ? 'Each Instagram-scoped ID (IGSID) has its own thread.'
+                    : 'Each phone number has its own thread.'
+                }</span></div>`
               : messages.length === 0
                 ? `<div class="chat-empty">
                     <p>No messages with ${escapeHtml(selected)}</p>
-                    <span>Send below, or wait for this number to message you.</span>
+                    <span>${
+                      channel === 'instagram'
+                        ? 'Send below, or ask that person to DM your connected Instagram account.'
+                        : 'Send below, or wait for this number to message you.'
+                    }</span>
                   </div>`
                 : messages
                     .map((m) => {
@@ -2636,17 +2751,17 @@ function renderMessages() {
                         m.status && !incoming
                           ? `<span class="chat-status">${escapeHtml(m.status)}</span>`
                           : ''
-                      const voiceMeta = voiceBubbleMeta(m)
+                      const voiceMeta = channel === 'whatsapp' ? voiceBubbleMeta(m) : ''
                       const clipId =
                         m.audioClipId ||
                         (m.payload as { audioClipId?: string } | null)?.audioClipId ||
                         null
                       const player =
-                        clipId
+                        channel === 'whatsapp' && clipId
                           ? `<audio class="chat-audio" controls preload="none" src="/api/whatsapp/audio/${encodeURIComponent(clipId)}">
                                Your browser cannot play this audio.
                              </audio>`
-                          : m.messageType === 'audio'
+                          : channel === 'whatsapp' && m.messageType === 'audio'
                             ? `<p class="empty chat-audio-missing">Playback unavailable (clip expired or not stored)</p>`
                             : ''
                       return `
@@ -2672,15 +2787,26 @@ function renderMessages() {
             class="chat-to"
             id="chat-to"
             name="to"
-            value="${escapeHtml(selected || cfg?.testRecipient || '')}"
-            placeholder="Recipient phone"
-            aria-label="Recipient phone"
+            value="${escapeHtml(
+              selected ||
+                (channel === 'instagram'
+                  ? ig?.testRecipientIgsid || ''
+                  : cfg?.testRecipient || ''),
+            )}"
+            placeholder="${channel === 'instagram' ? 'Recipient IGSID' : 'Recipient phone'}"
+            aria-label="${channel === 'instagram' ? 'Recipient Instagram-scoped ID' : 'Recipient phone'}"
           />
           <textarea
             id="chat-text"
             name="text"
             rows="1"
-            placeholder="${selected ? 'Type a message' : 'Select or enter a phone first'}"
+            placeholder="${
+              selected
+                ? 'Type a message'
+                : channel === 'instagram'
+                  ? 'Select or enter an IGSID first'
+                  : 'Select or enter a phone first'
+            }"
             aria-label="Message text"
           ></textarea>
           <button class="btn primary chat-send" type="submit">Send</button>
@@ -2708,8 +2834,9 @@ async function refreshSelectedMemory(phone: string) {
 function bindChat() {
   const thread = document.getElementById('chat-thread')
   if (thread) thread.scrollTop = thread.scrollHeight
+  const channel = state.chatChannel
 
-  if (state.selectedChatPhone) {
+  if (state.selectedChatPhone && channel === 'whatsapp') {
     void refreshSelectedMemory(state.selectedChatPhone).then(() => {
       const label = document.querySelector('.chat-header-text span')
       if (label && state.selectedChatPhone) {
@@ -2721,16 +2848,32 @@ function bindChat() {
     })
   }
 
+  document.querySelectorAll<HTMLButtonElement>('[data-chat-channel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.chatChannel === 'instagram' ? 'instagram' : 'whatsapp'
+      if (state.chatChannel === next) return
+      state.chatChannel = next
+      state.selectedChatPhone = ''
+      state.selectedMemoryCount = 0
+      ensureSelectedChat()
+      renderSection()
+    })
+  })
+
   document.querySelectorAll<HTMLButtonElement>('[data-chat-phone]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.selectedChatPhone = normalizePhone(btn.dataset.chatPhone)
+      const id =
+        state.chatChannel === 'instagram'
+          ? String(btn.dataset.chatPhone || '').trim()
+          : normalizePhone(btn.dataset.chatPhone)
+      state.selectedChatPhone = id
       renderSection()
     })
   })
 
   document.getElementById('chat-clear-memory')?.addEventListener('click', async () => {
     const phone = state.selectedChatPhone
-    if (!phone) return
+    if (!phone || state.chatChannel !== 'whatsapp') return
     const ok = window.confirm(`Clear AI memory for ${phone}? The bot will forget earlier turns for this number.`)
     if (!ok) return
     try {
@@ -2744,6 +2887,24 @@ function bindChat() {
   })
 
   document.getElementById('chat-new')?.addEventListener('click', () => {
+    if (state.chatChannel === 'instagram') {
+      const igsid = window.prompt(
+        'New Instagram chat (recipient IGSID from an inbound DM)',
+        state.config?.instagram?.testRecipientIgsid || '',
+      )
+      if (!igsid) return
+      const id = igsid.trim()
+      if (!id) {
+        toast('Enter a valid Instagram-scoped ID', 'err')
+        return
+      }
+      if (!state.conversations.some((c) => c.phone === id)) {
+        state.conversations = [{ phone: id, lastText: null, lastAt: null, count: 0 }, ...state.conversations]
+      }
+      state.selectedChatPhone = id
+      renderSection()
+      return
+    }
     const phone = window.prompt('New chat phone number (with country code)', state.config?.testRecipient || '')
     if (!phone) return
     const normalized = normalizePhone(phone)
@@ -2751,13 +2912,14 @@ function bindChat() {
       toast('Enter a valid phone number', 'err')
       return
     }
-    if (!state.conversations.some((c) => c.phone === normalized)) {
-      state.conversations = [
+    if (!state.waConversations.some((c) => c.phone === normalized)) {
+      state.waConversations = [
         { phone: normalized, lastText: null, lastAt: null, count: 0 },
-        ...state.conversations,
+        ...state.waConversations,
       ]
     }
     state.selectedChatPhone = normalized
+    ensureSelectedChat()
     renderSection()
   })
 
@@ -2767,15 +2929,25 @@ function bindChat() {
   const toInput = document.getElementById('chat-to') as HTMLInputElement | null
 
   toInput?.addEventListener('change', () => {
+    if (state.chatChannel === 'instagram') {
+      const id = toInput.value.trim()
+      if (!id) return
+      state.selectedChatPhone = id
+      if (!state.conversations.some((c) => c.phone === id)) {
+        state.conversations = [{ phone: id, lastText: null, lastAt: null, count: 0 }, ...state.conversations]
+      }
+      return
+    }
     const normalized = normalizePhone(toInput.value)
     if (!normalized) return
     state.selectedChatPhone = normalized
-    if (!state.conversations.some((c) => c.phone === normalized)) {
-      state.conversations = [
+    if (!state.waConversations.some((c) => c.phone === normalized)) {
+      state.waConversations = [
         { phone: normalized, lastText: null, lastAt: null, count: 0 },
-        ...state.conversations,
+        ...state.waConversations,
       ]
     }
+    ensureSelectedChat()
   })
 
   textArea?.addEventListener('keydown', (e) => {
@@ -2788,14 +2960,42 @@ function bindChat() {
   form?.addEventListener('submit', async (e) => {
     e.preventDefault()
     const fd = new FormData(form)
-    const to = normalizePhone(String(fd.get('to') || ''))
     const text = String(fd.get('text') || '').trim()
-    if (!to) {
-      setFeedback(feedback, 'Choose or enter a phone number first.', 'warn')
-      return
-    }
     if (!text) {
       setFeedback(feedback, 'Type a message first.', 'warn')
+      return
+    }
+    if (state.chatChannel === 'instagram') {
+      const to = String(fd.get('to') || '').trim()
+      if (!to) {
+        setFeedback(feedback, 'Choose or enter an Instagram recipient IGSID first.', 'warn')
+        return
+      }
+      state.selectedChatPhone = to
+      try {
+        setFeedback(feedback, 'Sending via Instagram Messaging API…')
+        const result = await api.sendInstagram({ to, text })
+        if (result.config && state.config) {
+          state.config = { ...state.config, instagram: result.config }
+        }
+        setFeedback(
+          feedback,
+          `Success (Instagram)\nMessage ID: ${result.messageId || '-'}\n\n${JSON.stringify(result.meta, null, 2)}`,
+          'ok',
+        )
+        toast('Instagram message accepted by Meta')
+        await refreshAll(false)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Send failed'
+        setFeedback(feedback, message, 'err')
+        toast(message, 'err')
+      }
+      if (textArea) textArea.value = ''
+      return
+    }
+    const to = normalizePhone(String(fd.get('to') || ''))
+    if (!to) {
+      setFeedback(feedback, 'Choose or enter a phone number first.', 'warn')
       return
     }
     state.selectedChatPhone = to
@@ -2948,10 +3148,10 @@ async function refreshAll(showToast: boolean) {
     state.playground = playground?.settings || state.playground
     state.health = health
     state.events = events.events
-    state.conversations =
+    state.waConversations =
       conversations.conversations.length > 0
         ? conversations.conversations
-        : buildConversationsFromEvents(events.events)
+        : buildConversationsFromEvents(events.events, 'whatsapp')
     state.aiActivities = aiActivity.activities
     state.aiTools = aiActivity.tools || []
     if (!state.selectedAiActivityId && state.aiActivities[0]) {
@@ -3005,11 +3205,17 @@ function startLiveUpdates() {
     if ((payload.kind === 'event' || payload.kind === 'event_update') && payload.event) {
       if (payload.kind === 'event_update') upsertEvent(payload.event)
       else mergeEvent(payload.event)
-      state.conversations = buildConversationsFromEvents(state.events)
+      const ch = eventChannel(payload.event)
+      if (ch === 'whatsapp') {
+        state.waConversations = buildConversationsFromEvents(state.events, 'whatsapp')
+      }
+      ensureSelectedChat()
       if (payload.kind === 'event' && payload.event.type === 'incoming_message') {
-        const phone = contactPhoneForEvent(payload.event)
-        if (phone) state.selectedChatPhone = phone
-        if (state.config) {
+        if (state.chatChannel === ch) {
+          const phone = contactIdForEvent(payload.event, ch)
+          if (phone) state.selectedChatPhone = phone
+        }
+        if (state.config && ch === 'whatsapp') {
           state.config = {
             ...state.config,
             messagesReceived: state.config.messagesReceived + 1,

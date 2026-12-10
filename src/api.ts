@@ -105,6 +105,9 @@ export type InstagramSafeConfig = {
   profilePictureUrl?: string | null
   webhookVerifiedAt: string | null
   webhookPostsReceived: number
+  webhookPostsRejected?: number
+  lastWebhookRejectReason?: string | null
+  lastWebhookRejectAt?: string | null
   messagesSent: number
   messagesReceived: number
   availableWebhookFields?: string[]
@@ -480,6 +483,20 @@ export const api = {
     }>('/api/instagram/send', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  simulateInstagramInbound: (body?: { senderId?: string; text?: string }) =>
+    request<{
+      ok: boolean
+      simulated?: boolean
+      senderId?: string
+      text?: string
+      messageId?: string
+      note?: string
+      error?: string
+      config?: InstagramSafeConfig
+    }>('/api/instagram/simulate-inbound', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
     }),
   checkWebhookSubscription: () =>
     request<{
