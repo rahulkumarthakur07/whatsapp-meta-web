@@ -81,8 +81,12 @@ export type InstagramSafeConfig = {
   deauthorizeCallbackUrl?: string
   dataDeletionRequestUrl?: string
   loginStartUrl?: string
+  loginMode?: 'unified' | 'instagram_login'
+  configId?: string | null
   instagramLoginUrl?: string | null
   facebookLoginDialogUrl?: string | null
+  unifiedLoginUrl?: string | null
+  primaryLoginUrl?: string | null
   scopes?: string
   appId?: string | null
   hasAppSecret?: boolean
@@ -296,6 +300,7 @@ export type PlaygroundSettingsSafe = {
   metaAppId: string | null
   hasMetaAppSecret: boolean
   metaAppSecretMasked: string | null
+  facebookLoginConfigId?: string | null
   instagramOauthScopes: string
   publicBaseUrl?: string | null
   notes: string
@@ -309,6 +314,7 @@ export type PlaygroundSettingsSafe = {
 export type PlaygroundSettingsUpdate = {
   metaAppId?: string
   metaAppSecret?: string
+  facebookLoginConfigId?: string
   instagramOauthScopes?: string
   publicBaseUrl?: string
   notes?: string

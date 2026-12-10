@@ -513,15 +513,15 @@ function renderPlayground() {
 
       <section class="card">
         <h2>Meta App</h2>
-        <p class="empty">Used for Instagram Business Login, webhooks, and privacy callbacks on the Instagram screen.</p>
+        <p class="empty">For new Meta apps use Unified Login: Meta App ID + App Secret + Configuration ID (config_id).</p>
         <form id="playground-meta-form" class="form-grid">
           <div class="grid grid-2">
             <div class="field">
-              <label for="pg-meta-app-id">Instagram / Meta App ID</label>
-              <input id="pg-meta-app-id" name="metaAppId" value="${escapeHtml(pg?.metaAppId || '')}" placeholder="From Meta → Instagram → Business login settings" />
+              <label for="pg-meta-app-id">Meta App ID</label>
+              <input id="pg-meta-app-id" name="metaAppId" value="${escapeHtml(pg?.metaAppId || '')}" placeholder="App settings → Basic → App ID" />
             </div>
             <div class="field">
-              <label for="pg-meta-app-secret">Instagram / Meta App Secret</label>
+              <label for="pg-meta-app-secret">Meta App Secret</label>
               <div class="token-row">
                 <input id="pg-meta-app-secret" name="metaAppSecret" type="password" value="" placeholder="${pg?.hasMetaAppSecret ? 'Saved (' + escapeHtml(pg?.metaAppSecretMasked || '••••') + ') - leave blank to keep' : 'App secret from Meta'}" autocomplete="off" />
                 <button class="btn" type="button" data-action="toggle-pg-secret">Show</button>
@@ -529,15 +529,20 @@ function renderPlayground() {
             </div>
           </div>
           <div class="field">
-            <label for="pg-public-base">Public site domain</label>
-            <div class="copy-row">
-              <input id="pg-public-base" name="publicBaseUrl" value="${escapeHtml(pg?.publicBaseUrl || hostedOrigin(state.config?.publicBaseUrl))}" placeholder="https://yetiwize.com" />
-              <button class="btn" type="button" id="playground-use-browser-origin">Use this site</button>
-            </div>
-            <p class="empty">Saved so Callback URL and OAuth redirect keep your real domain (not localhost:3001) behind reverse proxies.</p>
+            <label for="pg-login-config-id">Facebook Login Configuration ID (config_id)</label>
+            <input id="pg-login-config-id" name="facebookLoginConfigId" value="${escapeHtml(pg?.facebookLoginConfigId || '')}" placeholder="e.g. 1473740971624932 from Unified Login" />
+            <p class="empty">Required for newer Meta apps. Stops "Invalid platform app" from Instagram Login.</p>
           </div>
           <div class="field">
-            <label for="pg-ig-scopes">Instagram Login scopes (comma-separated)</label>
+            <label for="pg-public-base">Public API domain (Meta callbacks)</label>
+            <div class="copy-row">
+              <input id="pg-public-base" name="publicBaseUrl" value="${escapeHtml(pg?.publicBaseUrl || hostedOrigin(state.config?.publicBaseUrl))}" placeholder="https://whatsapp-meta-api.onrender.com" />
+              <button class="btn" type="button" id="playground-use-browser-origin">Use API host</button>
+            </div>
+            <p class="empty">Must be the API Web Service URL, not the Static Site.</p>
+          </div>
+          <div class="field">
+            <label for="pg-ig-scopes">Legacy Instagram Login scopes (only if no config_id)</label>
             <input id="pg-ig-scopes" name="instagramOauthScopes" value="${escapeHtml(pg?.instagramOauthScopes || 'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish')}" />
           </div>
           <div class="field">
@@ -601,12 +606,14 @@ function bindPlayground() {
     const fd = new FormData(form)
     const payload: {
       metaAppId: string
+      facebookLoginConfigId: string
       instagramOauthScopes: string
       publicBaseUrl: string
       notes: string
       metaAppSecret?: string
     } = {
       metaAppId: String(fd.get('metaAppId') || '').trim(),
+      facebookLoginConfigId: String(fd.get('facebookLoginConfigId') || '').trim(),
       instagramOauthScopes: String(fd.get('instagramOauthScopes') || '').trim(),
       publicBaseUrl: String(fd.get('publicBaseUrl') || '').trim().replace(/\/$/, ''),
       notes: String(fd.get('notes') || ''),
@@ -799,14 +806,18 @@ function renderInstagram() {
   const igConnected = Boolean(ig?.connected)
   const showIgForm = state.showIgConnectForm || !igConnected
   const igCallback = labPath('/webhooks/instagram', base)
+  const loginMode = ig?.loginMode || (ig?.configId || state.playground?.facebookLoginConfigId ? 'unified' : 'instagram_login')
   const igOauthRedirect =
     ig?.oauthRedirectOverride?.trim() ||
     ig?.oauthRedirectUri ||
-    labPath('/auth/instagram/callback', base)
+    (loginMode === 'unified'
+      ? labPath('/auth/facebook/callback', base)
+      : labPath('/auth/instagram/callback', base))
   const igVerify = ig?.verifyToken || ''
   const igVerifyMasked = ig?.verifyTokenMasked || (igVerify ? `${igVerify.slice(0, 4)}…` : 'Not set')
   const igVerified = Boolean(ig?.webhookVerifiedAt)
-  const igLoginUrl = ig?.instagramLoginUrl || null
+  const igLoginUrl = ig?.primaryLoginUrl || ig?.unifiedLoginUrl || ig?.instagramLoginUrl || null
+  const configId = ig?.configId || state.playground?.facebookLoginConfigId || ''
   const igScopes =
     ig?.scopes ||
     'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish'
@@ -881,29 +892,29 @@ function renderInstagram() {
       </section>
 
       <section class="card meta-section" id="ig-step-business-login-settings">
-        <h2>1. Set up Instagram business login</h2>
+        <h2>1. Set up Unified Login / Facebook Login for Business</h2>
         <p class="empty">
-          Meta path: <span class="mono">Instagram → API setup with Instagram login → 3. Set up Instagram business login → Business login settings</span>.
-          Save Instagram App ID and Instagram App Secret in Playground settings (lab store).
+          Newer Meta apps use Unified Login. Save Meta App ID, App Secret, and Configuration ID in Playground settings.
+          Login mode now: <span class="mono">${escapeHtml(loginMode)}</span>.
         </p>
         <div class="product-stats">
-          <div><span class="stat-label">Instagram / Meta App ID</span><div class="stat-value sm mono">${escapeHtml(ig?.appId || state.playground?.metaAppId || 'Not set')}</div></div>
+          <div><span class="stat-label">Meta App ID</span><div class="stat-value sm mono">${escapeHtml(ig?.appId || state.playground?.metaAppId || 'Not set')}</div></div>
           <div><span class="stat-label">App Secret</span><div class="stat-value sm mono">${escapeHtml(ig?.appSecretMasked || state.playground?.metaAppSecretMasked || 'Not set')}</div></div>
+          <div><span class="stat-label">Configuration ID</span><div class="stat-value sm mono">${escapeHtml(configId || 'Not set')}</div></div>
           <div><span class="stat-label">API version</span><div class="stat-value sm mono">${escapeHtml(ig?.apiVersion || 'v21.0')}</div></div>
-          <div><span class="stat-label">Permissions (scope)</span><div class="stat-value sm mono">${escapeHtml(igScopes)}</div></div>
         </div>
         <div class="row product-actions">
-          <button class="btn" type="button" id="goto-playground-settings">Edit App ID / Secret</button>
+          <button class="btn" type="button" id="goto-playground-settings">Edit App ID / Secret / config_id</button>
         </div>
       </section>
 
       <section class="card meta-section" id="ig-step-oauth-redirect">
         <h2>2. OAuth redirect URIs</h2>
         <p class="empty">
-          Paste this into Meta <span class="mono">Business login settings → OAuth redirect URIs</span>.
-          Must match exactly (including https and no extra path).
+          Paste into Meta Unified Login / Facebook Login for Business → Redirect URL.
+          Must match exactly. For Unified Login use the Facebook callback path.
         </p>
-        ${copyRow('OAuth redirect URI', igOauthRedirect, 'Valid OAuth Redirect URIs')}
+        ${copyRow('OAuth redirect URI', igOauthRedirect, loginMode === 'unified' ? 'auth/facebook/callback' : 'auth/instagram/callback')}
         <form id="ig-oauth-redirect-form" class="form-grid">
           <div class="field">
             <label for="ig-oauth-redirect">Optional override (leave blank to keep auto domain)</label>
@@ -919,19 +930,23 @@ function renderInstagram() {
       </section>
 
       <section class="card meta-section" id="ig-step-business-login-url">
-        <h2>3. Generate Business Login URL</h2>
+        <h2>3. Generate Login URL</h2>
         <p class="empty">
-          Meta calls this the embed URL / Business Login URL
-          (<span class="mono">instagram.com/oauth/authorize</span>).
+          ${
+            loginMode === 'unified'
+              ? 'Uses Facebook dialog with <span class="mono">config_id</span> (Unified Login). Avoids "Invalid platform app".'
+              : 'Uses Instagram Login authorize URL. If Meta shows Invalid platform app, add Configuration ID and regenerate.'
+          }
           Lab mints a fresh CSRF <span class="mono">state</span> (10 minutes, single use).
         </p>
         <div class="row product-actions">
-          <button class="btn primary" type="button" id="ig-generate-login-url">Generate Business Login URL</button>
-          <a class="btn ${igLoginUrl ? '' : 'disabled'}" id="ig-open-login-link" href="${igLoginUrl || '#'}" ${igLoginUrl ? 'target="_blank" rel="noreferrer"' : 'aria-disabled="true"'}>Open Instagram Login</a>
+          <button class="btn primary" type="button" id="ig-generate-login-url">Generate Login URL</button>
+          <a class="btn ${igLoginUrl ? '' : 'disabled'}" id="ig-open-login-link" href="${igLoginUrl || '#'}" ${igLoginUrl ? 'target="_blank" rel="noreferrer"' : 'aria-disabled="true"'}>Open Login</a>
         </div>
         <div class="meta-url-list meta-login-url-block">
-          ${copyRow('Business Login URL', igLoginUrl || '(generate first)', 'client_id + redirect_uri + scope + state')}
+          ${copyRow('Login URL', igLoginUrl || '(generate first)', loginMode === 'unified' ? 'facebook.com/dialog/oauth + config_id' : 'instagram.com/oauth/authorize')}
           ${copyRow('OAuth state', ig?.oauthState || '(generate first)', 'validated on callback')}
+          ${configId ? copyRow('Configuration ID', configId) : ''}
         </div>
         <div id="ig-login-url-feedback" class="feedback hidden"></div>
       </section>
